@@ -1,4 +1,4 @@
-name: Build vfv Windows Installer
+name: Build vfv Windows & Linux Installers
 
 on:
   push:
@@ -17,6 +17,7 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.10"
+
       - name: Install dependencies
         shell: pwsh
         run: |
@@ -40,3 +41,65 @@ jobs:
         with:
           name: vfv-windows-installer
           path: Output\vfv-setup.exe
+
+  build-linux-deb:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+
+      - name: Install system & Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxcb-xinerama0 libxcb-cursor0 libqt5multimedia5-plugins gstreamer1.0-libav gstreamer1.0-plugins-good
+          python -m pip install --upgrade pip
+          if [ -f "requirements.txt" ]; then pip install -r requirements.txt; fi
+          pip install PyQt5 pyinstaller
+
+      - name: Build executable with PyInstaller
+        run: pyinstaller --noconfirm --onedir --windowed --name vfv MediaPlayer.py
+
+      - name: Package into .deb
+        run: |
+          mkdir -p deb_pkg/DEBIAN
+          mkdir -p deb_pkg/opt/vfv
+          mkdir -p deb_pkg/usr/local/bin
+          mkdir -p deb_pkg/usr/share/applications
+
+          cp -r dist/vfv/* deb_pkg/opt/vfv/
+          ln -s /opt/vfv/vfv deb_pkg/usr/local/bin/vfv
+
+          cat << 'EOF' > deb_pkg/DEBIAN/control
+          Package: vfv
+          Version: 1.0
+          Section: video
+          Priority: optional
+          Architecture: amd64
+          Maintainer: ice7mer
+          Description: vfv Media Player built with Python and PyQt5
+          EOF
+
+          cat << 'EOF' > deb_pkg/usr/share/applications/vfv.desktop
+          [Desktop Entry]
+          Name=vfv
+          Comment=Media Player
+          Exec=/usr/local/bin/vfv
+          Terminal=false
+          Type=Application
+          Categories=AudioVideo;Video;Player;
+          EOF
+
+          chmod 755 deb_pkg/DEBIAN
+          dpkg-deb --build deb_pkg vfv_1.0_amd64.deb
+
+      - name: Upload Linux .deb artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vfv-linux-deb
+          path: vfv_1.0_amd64.deb
