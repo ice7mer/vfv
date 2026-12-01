@@ -43,7 +43,15 @@ jobs:
           path: Output\vfv-setup.exe
 
   build-linux-deb:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.ubuntu_runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - ubuntu_tag: ubuntu22.04
+            ubuntu_runner: ubuntu-22.04
+          - ubuntu_tag: ubuntu24.04
+            ubuntu_runner: ubuntu-24.04
 
     steps:
       - name: Checkout repository
@@ -65,8 +73,10 @@ jobs:
       - name: Build executable with PyInstaller
         run: pyinstaller --noconfirm --onedir --windowed --name vfv MediaPlayer.py
 
-      - name: Package into .deb
+      - name: Package into .deb for ${{ matrix.ubuntu_tag }}
         run: |
+          DEB_NAME="vfv_1.0_${{ matrix.ubuntu_tag }}_amd64.deb"
+
           mkdir -p deb_pkg/DEBIAN
           mkdir -p deb_pkg/opt/vfv
           mkdir -p deb_pkg/usr/local/bin
@@ -75,14 +85,14 @@ jobs:
           cp -r dist/vfv/* deb_pkg/opt/vfv/
           ln -s /opt/vfv/vfv deb_pkg/usr/local/bin/vfv
 
-          cat << 'EOF' > deb_pkg/DEBIAN/control
+          cat << EOF > deb_pkg/DEBIAN/control
           Package: vfv
           Version: 1.0
           Section: video
           Priority: optional
           Architecture: amd64
           Maintainer: ice7mer
-          Description: vfv Media Player built with Python and PyQt5
+          Description: vfv Media Player built with Python and PyQt5 (${{ matrix.ubuntu_tag }})
           EOF
 
           cat << 'EOF' > deb_pkg/usr/share/applications/vfv.desktop
@@ -96,10 +106,16 @@ jobs:
           EOF
 
           chmod 755 deb_pkg/DEBIAN
-          dpkg-deb --build deb_pkg vfv_1.0_amd64.deb
+          dpkg-deb --build deb_pkg "$DEB_NAME"
 
       - name: Upload Linux .deb artifact
         uses: actions/upload-artifact@v4
         with:
-          name: vfv-linux-deb
-          path: vfv_1.0_amd64.deb
+          name: vfv-linux-deb-${{ matrix.ubuntu_tag }}
+          path: vfv_1.0_${{ matrix.ubuntu_tag }}_amd64.deb
+
+      - name: Attach Linux .deb to Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: vfv_1.0_${{ matrix.ubuntu_tag }}_amd64.deb
