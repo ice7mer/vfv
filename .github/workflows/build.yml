@@ -25,13 +25,13 @@ jobs:
           if (Test-Path "requirements.txt") {
             pip install -r requirements.txt
           }
-          pip install PyQt5 pyinstaller
+          pip install PyQt5 pyinstaller imageio-ffmpeg
 
       - name: Install Inno Setup
         run: choco install innosetup -y
 
       - name: Build executable with PyInstaller
-        run: pyinstaller --noconfirm --onedir --windowed --name vfv MediaPlayer.py
+        run: pyinstaller --noconfirm vfv.spec
 
       - name: Build installer with Inno Setup
         run: iscc installer.iss
@@ -68,10 +68,11 @@ jobs:
           sudo apt-get install -y libxcb-xinerama0 libxcb-cursor0 libqt5multimedia5-plugins gstreamer1.0-libav gstreamer1.0-plugins-good
           python -m pip install --upgrade pip
           if [ -f "requirements.txt" ]; then pip install -r requirements.txt; fi
-          pip install PyQt5 pyinstaller
+          pip install PyQt5 pyinstaller imageio-ffmpeg
 
+      # vfv.spec leaves GStreamer/GLib out of the bundle so the app uses the user's system copies
       - name: Build executable with PyInstaller
-        run: pyinstaller --noconfirm --onedir --windowed --name vfv MediaPlayer.py
+        run: pyinstaller --noconfirm vfv.spec
 
       - name: Package into .deb for ${{ matrix.ubuntu_tag }}
         run: |
@@ -91,6 +92,8 @@ jobs:
           Section: video
           Priority: optional
           Architecture: amd64
+          Depends: libgstreamer1.0-0, libgstreamer-plugins-base1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-libav, libglib2.0-0, libpulse-mainloop-glib0
+          Recommends: gstreamer1.0-plugins-bad, gstreamer1.0-pulseaudio
           Maintainer: ice7mer
           Description: vfv Media Player built with Python and PyQt5 (${{ matrix.ubuntu_tag }})
           EOF
@@ -106,7 +109,7 @@ jobs:
           EOF
 
           chmod 755 deb_pkg/DEBIAN
-          dpkg-deb --build deb_pkg "$DEB_NAME"
+          dpkg-deb --root-owner-group --build deb_pkg "$DEB_NAME"
 
       - name: Upload Linux .deb artifact
         uses: actions/upload-artifact@v4
