@@ -20,6 +20,23 @@ from PyQt5.QtCore import *
 from PyQt5.QtGui import *
 from PyQt5.QtWidgets import *
 
+def _use_system_gstreamer():
+    """Linux packaged builds can lose GStreamer's plugin dir ('no element "identity"'); point it at the system one."""
+    if not sys.platform.startswith("linux"):
+        return
+    cur = os.environ.get("GST_PLUGIN_SYSTEM_PATH_1_0", "")
+    if os.path.isfile(os.path.join(cur, "libgstcoreelements.so")):
+        return
+    for d in glob.glob("/usr/lib/*/gstreamer-1.0") + ["/usr/lib/gstreamer-1.0"]:
+        if os.path.isfile(os.path.join(d, "libgstcoreelements.so")):
+            os.environ["GST_PLUGIN_SYSTEM_PATH_1_0"] = os.environ["GST_PLUGIN_PATH_1_0"] = d
+            for sc in glob.glob("/usr/lib/*/gstreamer1.0/gstreamer-1.0/gst-plugin-scanner"):
+                os.environ["GST_PLUGIN_SCANNER"] = sc
+            return
+
+
+_use_system_gstreamer()  # runs at import, before MediaPlayer.py creates QMediaPlayer
+
 # ---------------------------------------------------------------- themes ---
 THEMES = {
     "Dark":          dict(win="#101010", base="#191919", alt="#353535", text="#ffffff", btn="#414141", acc="#2a82da"),
@@ -208,6 +225,15 @@ class Extras(QObject):
         self.timer.timeout.connect(self.refresh)
         self.timer.start()
         self.apply_theme(self.settings.value("theme", "Dark"))
+        w.mediaPlayer.error.connect(lambda *_: QMessageBox.warning(w, "Playback error", w.mediaPlayer.errorString()))
+        QTimer.singleShot(500, self.check_backend)
+
+    def check_backend(self):
+        if not self.w.mediaPlayer.isAvailable():
+            QMessageBox.warning(self.w, "No multimedia backend",
+                "Qt could not load a media backend, so no video can play.\n"
+                "In a packaged build this usually means the Qt 'mediaservice' plugins "
+                "were not included (Windows) or GStreamer is missing (Linux).")
 
     # ---- helpers ----
     def eventFilter(self, obj, ev):
