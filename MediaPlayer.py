@@ -6,7 +6,8 @@ from PyQt5.QtWidgets import *
 from PyQt5.QtMultimedia import *
 from PyQt5.QtMultimediaWidgets import *
 import icon_resource
-from player_extras import install_extras
+from player_extras import install_extras, MEDIA_EXTS
+from vfv_i18n import tr
 
 ##################################################################################################
 # I made this media player by referring the following sources.                                   #
@@ -24,12 +25,23 @@ from player_extras import install_extras
 ##################################################################################################
 
 
+SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.25, 2.5, 2.75, 3, 3.5, 4]
+MODE_TEXT = {QMediaPlaylist.Sequential: 'Playlist: no repeat', QMediaPlaylist.Loop: 'Playlist: repeat all',
+             QMediaPlaylist.CurrentItemInLoop: 'Repeat current item', QMediaPlaylist.Random: 'Playlist: shuffle'}
+
+
 class Window(QMainWindow):
     def __init__(self, parent=None, border=None):
         super(Window, self).__init__(parent)
         self.resize(860, 600)
         self.setWindowTitle('vfv')
         self.setWindowIcon(QIcon(':/icons/wicon_64x64.ico'))
+        self.skip_ms = 5000        # skip buttons and the A / D keys
+        self.volume_step = 2       # + and - keys
+        self.speed = 1.0
+        self.i = 0                 # selected playlist row
+        self.home_index = 0        # stack page the Playlist button returns to: 0 video, 2 audio player
+        self.compact = False       # small audio-player layout
         self.ui_init()
 
     # --- Mediaplayer UI ---- #
@@ -37,7 +49,8 @@ class Window(QMainWindow):
         # ---- Creating Menu bar Objects ---- #
         menu = self.menuBar()
         file = menu.addMenu("File")
-        file.addAction("Open File")
+        self.file_menu = file
+        self.open_action = file.addAction("Open File")
         file.triggered[QAction].connect(self.open_file)
 
         # ---- Creating Media Objects ---- #
@@ -50,6 +63,7 @@ class Window(QMainWindow):
 
         scene = QGraphicsScene(self)
         graphicsView = QGraphicsView(scene)
+        self.graphicsView = graphicsView
         graphicsView.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         graphicsView.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scene.addItem(self.videoItem)
@@ -185,18 +199,8 @@ class Window(QMainWindow):
         self.pb_speed.setFixedWidth(50)
         self.pb_speed.setEnabled(False)
         self.menu = QMenu()
-        self.menu.addAction("0.25x")
-        self.menu.addAction("0.5x")
-        self.menu.addAction("0.75x")
-        self.menu.addAction("1x       Normal")
-        self.menu.addAction("1.25x")
-        self.menu.addAction("1.5x")
-        self.menu.addAction("1.75x")
-        self.menu.addAction("2x")
-        self.menu.addAction("2.25x")
-        self.menu.addAction("2.5x")
-        self.menu.addAction("2.75x")
-        self.menu.addAction("3x")
+        for rate in SPEEDS:
+            self.menu.addAction('').setData(rate)
         self.menu.triggered.connect(self.playback_speed)
         self.pb_speed.setMenu(self.menu)
 
@@ -245,7 +249,8 @@ class Window(QMainWindow):
         #-------------- stack 2 vbox_2 ---------- #
         self.hbox_4 = QHBoxLayout()
         self.hbox_4.addStretch(2)
-        self.hbox_4.addSpacing(150)
+        self.spacer_4 = QSpacerItem(150, 0)     # shrunk in the compact audio layout
+        self.hbox_4.addItem(self.spacer_4)
         self.hbox_4.addWidget(self.playback_Label)
         self.hbox_4.addStretch(1)
         self.hbox_4.addWidget(self.p_play)
@@ -270,6 +275,7 @@ class Window(QMainWindow):
         widget = QWidget()
         widget.setLayout(self.vbox)
         self.setCentralWidget(widget)
+        self.retranslate_ui()
     # --- end of UI function ----#
 
     # ---- Function to Resize video display --- #
@@ -281,30 +287,70 @@ class Window(QMainWindow):
 
     # --- Function to Open files and add them to playlist --- #
     def open_file(self):
-        filenames, _ = QFileDialog.getOpenFileNames(self, "Open Video", "", "*.mp4 *.3gp *.mkv, *.avi *.mov *.mp3 *.wav *.wma *.wmv *.flac *.3g2 *.m4a *.m4v *.aac *.asf *.3gpp';;All Files (*.*)") #
-        filetype = ['.mp4', '.3gp', '.mkv', '.avi', '.mov', '.mp3', '.wav', '.wma', '.wmv', '.flac', '.3g2', '.m4a', '.m4v', '.aac', '.asf', '.3gpp', '.flv']
-        #filetype_caps = ['.MP4', '.3GP', '.MKV', '.AVI', '.MOV', '.MP3', '.WAV', '.WMA', '.WMV', '.FLAC', '.3G2', '.M4A', '.M4V', '.AAC', '.ASF', '.3GPP', '.FLV']
-        if filenames:
-            for file in filenames:
-                if any(x in file for x in filetype):
-                    self.playlist.addMedia(QMediaContent(QUrl.fromLocalFile(file)))
-                else:
-                    pass
+        exts = " ".join("*%s *%s" % (e, e.upper()) for e in sorted(MEDIA_EXTS))
+        filenames, _ = QFileDialog.getOpenFileNames(self, tr("Open Video"), "", "%s (%s);;%s (*)" % (tr("Media files"), exts, tr("All files")))
+        self.add_files(filenames)
 
+    # --- Add files to the playlist (File > Open and drag and drop); play_new starts the first new one --- #
+    def add_files(self, files, play_new=False):
+        files = [f for f in files if os.path.splitext(f)[1].lower() in MEDIA_EXTS]
+        if not files:
+            return 0
+        first = self.playlist.mediaCount()
+        for file in files:
+            self.playlist.addMedia(QMediaContent(QUrl.fromLocalFile(file)))
+        if play_new:
+            self.playlist.setCurrentIndex(first)
         self.mediaPlayer.play()
         self.model.layoutChanged.emit()
+        for b in (self.previous, self.next, self.skip_back, self.play, self.stop, self.skip_forward,
+                  self.playback, self.pb_speed, self.aspr, self.p_play, self.rm):
+            b.setEnabled(True)
+        return len(files)
 
-        self.previous.setEnabled(True)
-        self.next.setEnabled(True)
-        self.skip_back.setEnabled(True)
-        self.play.setEnabled(True)
-        self.stop.setEnabled(True)
-        self.skip_forward.setEnabled(True)
-        self.playback.setEnabled(True)
-        self.pb_speed.setEnabled(True)
-        self.aspr.setEnabled(True)
-        self.p_play.setEnabled(True)
-        self.rm.setEnabled(True)
+    # --- Texts: called at start and whenever the language changes --- #
+    def retranslate_ui(self):
+        self.file_menu.setTitle(tr("File"))
+        self.open_action.setText(tr("Open File"))
+        self.p_play.setText("  " + tr("Play Now") + " ")
+        self.rm.setText(" " + tr("Remove") + " ")
+        self.rm.setToolTip(tr("Remove Item from Playlist"))
+        self.plist.setText("" if self.compact else " " + tr("Playlist"))
+        self.plist.setToolTip(tr("Show Playlist"))
+        self.previous.setText("" if self.compact else " " + tr("Prev"))
+        self.previous.setToolTip(tr("Previous"))
+        self.next.setText("" if self.compact else " " + tr("Next"))
+        self.next.setToolTip(tr("Next"))
+        self.skip_back.setToolTip(tr("Skip {n} sec backward", n=self.skip_ms // 1000))
+        self.skip_forward.setToolTip(tr("Skip {n} sec forward", n=self.skip_ms // 1000))
+        self.play.setToolTip(tr("Play/Pause"))
+        self.stop.setToolTip(tr("Stop"))
+        self.playback.setToolTip(tr("Playback Mode"))
+        self.playback_Label.setToolTip(tr("Playback Mode"))
+        self.pb_speed.setToolTip(tr("Playback Speed"))
+        self.aspr.setToolTip(tr("Aspect Ratio"))
+        self.mute.setToolTip(tr("Mute"))
+        self.volume_slider.setToolTip(tr("Volume"))
+        for a in self.menu.actions():
+            rate = a.data()
+            a.setText(("%gx" % rate) + (("    " + tr("Normal")) if rate == 1 else ""))
+        self.show_mode()
+
+    def show_mode(self):
+        self.playback_Label.setText(tr(MODE_TEXT[self.playlist.playbackMode()]))
+
+    # --- Small layout for the audio player: icon-only buttons, tighter spacing --- #
+    def set_compact(self, on):
+        self.compact = on
+        self.aspr.setVisible(not on)
+        self.hbox_2.setSpacing(4 if on else 20)
+        self.volume_slider.setFixedWidth(70 if on else 100)
+        self.spacer_4.changeSize(0 if on else 150, 0)   # the hidden playlist page also sets the window's minimum width
+        self.playback_Label.setFixedWidth(150 if on else 200)
+        self.hbox_4.invalidate()
+        self.stack.updateGeometry()                      # the stack caches its pages' minimum size
+        self.vbox.invalidate()
+        self.retranslate_ui()
 
     # --- Function to play the selected file from playlist --- #
     def ply(self):
@@ -327,10 +373,10 @@ class Window(QMainWindow):
 
     # -- Function to switch between Playlist view and Video view ---- #
     def plistview(self):
-        if self.stack.currentIndex() == 0:
+        if self.stack.currentIndex() != 1:
             self.stack.setCurrentIndex(1)
         else:
-            self.stack.setCurrentIndex(0)
+            self.stack.setCurrentIndex(self.home_index)
 
     # -- Function to change aspect ratio -- #
     def aspRatio(self):
@@ -341,45 +387,13 @@ class Window(QMainWindow):
 
     #-- Function to select playback speed --- #
     def playback_speed(self, action):
-        #print("triggred : ", action.text())
-        if action.text() == "1x       Normal":
-            self.mediaPlayer.setPlaybackRate(1.0)
-            self.pb_speed.setText("1x")
-        elif action.text() == "0.25x":
-            self.mediaPlayer.setPlaybackRate(0.25)
-            self.pb_speed.setText("0.25x")
-        elif action.text() == "0.5x":
-            self.mediaPlayer.setPlaybackRate(0.5)
-            self.pb_speed.setText("0.5x")
-        elif action.text() == "0.75x":
-            self.mediaPlayer.setPlaybackRate(0.75)
-            self.pb_speed.setText("0.75x")
-        elif action.text() == "1.25x":
-            self.mediaPlayer.setPlaybackRate(1.25)
-            self.pb_speed.setText("1.25x")
-        elif action.text() == "1.5x":
-            self.mediaPlayer.setPlaybackRate(1.5)
-            self.pb_speed.setText("1.5x")
-        elif action.text() == "1.75x":
-            self.mediaPlayer.setPlaybackRate(1.75)
-            self.pb_speed.setText("1.75x")
-        elif action.text() == "2x":
-            self.mediaPlayer.setPlaybackRate(2.0)
-            self.pb_speed.setText("2x")
-        elif action.text() == "2.25x":
-            self.mediaPlayer.setPlaybackRate(2.25)
-            self.pb_speed.setText("2.25x")
-        elif action.text() == "2.5x":
-            self.mediaPlayer.setPlaybackRate(2.5)
-            self.pb_speed.setText("2.5x")
-        elif action.text() == "2.75x":
-            self.mediaPlayer.setPlaybackRate(2.75)
-            self.pb_speed.setText("2.75x")
-        elif action.text() == "3x":
-            self.mediaPlayer.setPlaybackRate(3.0)
-            self.pb_speed.setText("3x")
-        else:
-            self.mediaPlayer.setPlaybackRate(1.0)
+        self.set_speed(action.data() or 1.0)
+
+    def set_speed(self, rate):
+        rate = min(4.0, max(0.25, float(rate)))
+        self.speed = rate
+        self.mediaPlayer.setPlaybackRate(rate)
+        self.pb_speed.setText("%gx" % rate)
 
     # -- Function to select playback mode  --- #
     def playback_mode(self):
@@ -387,25 +401,25 @@ class Window(QMainWindow):
             #print("playback mode changed to Loop")
             self.playlist.setPlaybackMode(QMediaPlaylist.Loop)
             self.playback.setIcon(QIcon(":/icons/loop_on.png"))
-            self.playback_Label.setText(" Current Playlist is in Loop")
+            self.show_mode()
 
         elif self.playlist.playbackMode() == QMediaPlaylist.Loop:
             #print("playback mode changed to item loop")
             self.playlist.setPlaybackMode(QMediaPlaylist.CurrentItemInLoop)
             self.playback.setIcon(QIcon(":/icons/item_loop.png"))
-            self.playback_Label.setText(" Current Item is in Loop")
+            self.show_mode()
 
         elif self.playlist.playbackMode() == QMediaPlaylist.CurrentItemInLoop:
             #print("playback mode changed to Random")
             self.playlist.setPlaybackMode(QMediaPlaylist.Random)
             self.playback.setIcon(QIcon(":/icons/shuffle_on.png"))
-            self.playback_Label.setText(" Current Playlist is in Shuffle")
+            self.show_mode()
 
         elif self.playlist.playbackMode() == QMediaPlaylist.Random:
             #print("playback mode changed to Sequntial")
             self.playlist.setPlaybackMode(QMediaPlaylist.Sequential)
             self.playback.setIcon(QIcon(":/icons/loop_off.png"))
-            self.playback_Label.setText(" Current Playlist is in Loop off")
+            self.show_mode()
 
     # --- Function to Play or Pause ----- #
     def play_video(self):
@@ -438,10 +452,10 @@ class Window(QMainWindow):
 
     # -- Functions to skip 5 sec back and forward --- #
     def backward(self):
-        self.mediaPlayer.setPosition(self.mediaPlayer.position() - 5000)
+        self.mediaPlayer.setPosition(self.mediaPlayer.position() - self.skip_ms)
 
     def forward(self):
-        self.mediaPlayer.setPosition(self.mediaPlayer.position() + 5000)
+        self.mediaPlayer.setPosition(self.mediaPlayer.position() + self.skip_ms)
 
     def mute_fn(self):
         if self.mediaPlayer.isMuted():
@@ -516,9 +530,9 @@ class Window(QMainWindow):
         if event.key() == Qt.Key_N:
             self.playlist.next()
         if event.key() == Qt.Key_Plus:
-            self.volume_slider.setValue(self.volume_slider.value() + 2)
+            self.volume_slider.setValue(self.volume_slider.value() + self.volume_step)
         if event.key() == Qt.Key_Minus:
-            self.volume_slider.setValue(self.volume_slider.value() - 2)
+            self.volume_slider.setValue(self.volume_slider.value() - self.volume_step)
 
 
 class PlaylistModel(QAbstractListModel):
@@ -575,4 +589,4 @@ def hhmmss(ms):
 if __name__ == '__main__':
     # ---- for Windows OS the preferred plugin to support media files -- #
     os.environ['QT_MULTIMEDIA_PREFERRED_PLUGINS'] = 'windowsmediafoundation'
-    main()
+    main()

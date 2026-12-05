@@ -3,18 +3,19 @@ import os
 import re
 import sys
 
-# ffmpeg for screenshot / split / GIF: shipped by the imageio-ffmpeg package when it is installed
+# data files: ffmpeg (screenshot / split / GIF), taken from the imageio-ffmpeg package when it is installed
+datas = []
 try:
     from PyInstaller.utils.hooks import collect_data_files
-    ffmpeg_files = collect_data_files('imageio_ffmpeg')
+    datas += collect_data_files('imageio_ffmpeg')
 except Exception:
-    ffmpeg_files = []
+    pass
 
 a = Analysis(
     ['MediaPlayer.py'],
     pathex=[],
     binaries=[],
-    datas=ffmpeg_files,
+    datas=datas,
     hiddenimports=['PyQt5.QtMultimediaWidgets'],
     hookspath=[],
     runtime_hooks=[],
@@ -30,5 +31,6 @@ if sys.platform.startswith('linux'):
     a.binaries = [b for b in a.binaries if not SYSTEM_LIBS.match(os.path.basename(b[0]))]
 
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='vfv', console=False)
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='vfv', console=False,
+          icon='vfv.ico' if sys.platform == 'win32' else None)
 coll = COLLECT(exe, a.binaries, a.datas, name='vfv')
