@@ -83,6 +83,9 @@ jobs:
           mkdir -p deb_pkg/usr/local/bin
           mkdir -p deb_pkg/usr/share/applications
 
+          mkdir -p deb_pkg/usr/share/icons/hicolor/256x256/apps
+          cp vfv.png deb_pkg/usr/share/icons/hicolor/256x256/apps/vfv.png
+
           cp -r dist/vfv/* deb_pkg/opt/vfv/
           ln -s /opt/vfv/vfv deb_pkg/usr/local/bin/vfv
 
@@ -103,6 +106,8 @@ jobs:
           Name=vfv
           Comment=Media Player
           Exec=/usr/local/bin/vfv
+          Icon=vfv
+          StartupWMClass=vfv
           Terminal=false
           Type=Application
           Categories=AudioVideo;Video;Player;
