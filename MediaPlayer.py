@@ -7,6 +7,7 @@ from PyQt5.QtMultimedia import *
 from PyQt5.QtMultimediaWidgets import *
 import icon_resource
 from player_extras import install_extras, MEDIA_EXTS
+import vfv_settings as S
 from vfv_i18n import tr
 
 ##################################################################################################
@@ -42,6 +43,7 @@ class Window(QMainWindow):
         self.i = 0                 # selected playlist row
         self.home_index = 0        # stack page the Playlist button returns to: 0 video, 2 audio player
         self.compact = False       # small audio-player layout
+        self.shortcuts = {}
         self.ui_init()
 
     # --- Mediaplayer UI ---- #
@@ -66,6 +68,7 @@ class Window(QMainWindow):
         self.graphicsView = graphicsView
         graphicsView.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         graphicsView.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        graphicsView.setRenderHint(QPainter.SmoothPixmapTransform, True)
         scene.addItem(self.videoItem)
 
         self.mediaPlayer.setVideoOutput(self.videoItem)
@@ -183,7 +186,6 @@ class Window(QMainWindow):
         self.volume_slider.setProperty('value', 50)
         self.volume_slider.valueChanged.connect(self.mediaPlayer.setVolume)
 
-
         self.aspr = QPushButton()
         self.aspr.setIcon(QIcon(":/icons/aspr.png"))
         self.aspr.setStyleSheet('border-radius: 5px ;''background-color:#626262')
@@ -203,7 +205,6 @@ class Window(QMainWindow):
             self.menu.addAction('').setData(rate)
         self.menu.triggered.connect(self.playback_speed)
         self.pb_speed.setMenu(self.menu)
-
 
         # ------------ Setting widgets and Layout ---------- #
         self.vbox   = QVBoxLayout()
@@ -232,7 +233,6 @@ class Window(QMainWindow):
         self.hbox_2.addStretch()
         self.hbox_2.addWidget(self.mute)
         self.hbox_2.addWidget(self.volume_slider)
-        #self.hbox_2.addStretch()
         self.hbox_2.addWidget(self.pb_speed)
         self.hbox_2.addWidget(self.aspr)
 
@@ -280,10 +280,11 @@ class Window(QMainWindow):
 
     # ---- Function to Resize video display --- #
     def resizeEvent(self, event):
-        #print("W", self.width(), "H", self.height())
-        h = self.height() - 125
-        w = self.width() - 26
+        h = max(100, self.height() - 125)
+        w = max(100, self.width() - 26)
         self.videoItem.setSize(QSizeF(w, h))
+        if self.graphicsView.scene():
+            self.graphicsView.scene().setSceneRect(0, 0, w, h)
 
     # --- Function to Open files and add them to playlist --- #
     def open_file(self):
@@ -363,8 +364,8 @@ class Window(QMainWindow):
         self.model.layoutChanged.emit()
 
     def playlist_selection_changed(self, ix):
-        # We receive a QItemSelection from selectionChanged.
-        self.i = ix.indexes()[0].row()
+        if ix.indexes():
+            self.i = ix.indexes()[0].row()
 
     def playlist_position_changed(self, i):
         if i > -1:
@@ -398,25 +399,21 @@ class Window(QMainWindow):
     # -- Function to select playback mode  --- #
     def playback_mode(self):
         if self.playlist.playbackMode() == QMediaPlaylist.Sequential:
-            #print("playback mode changed to Loop")
             self.playlist.setPlaybackMode(QMediaPlaylist.Loop)
             self.playback.setIcon(QIcon(":/icons/loop_on.png"))
             self.show_mode()
 
         elif self.playlist.playbackMode() == QMediaPlaylist.Loop:
-            #print("playback mode changed to item loop")
             self.playlist.setPlaybackMode(QMediaPlaylist.CurrentItemInLoop)
             self.playback.setIcon(QIcon(":/icons/item_loop.png"))
             self.show_mode()
 
         elif self.playlist.playbackMode() == QMediaPlaylist.CurrentItemInLoop:
-            #print("playback mode changed to Random")
             self.playlist.setPlaybackMode(QMediaPlaylist.Random)
             self.playback.setIcon(QIcon(":/icons/shuffle_on.png"))
             self.show_mode()
 
         elif self.playlist.playbackMode() == QMediaPlaylist.Random:
-            #print("playback mode changed to Sequntial")
             self.playlist.setPlaybackMode(QMediaPlaylist.Sequential)
             self.playback.setIcon(QIcon(":/icons/loop_off.png"))
             self.show_mode()
@@ -466,73 +463,74 @@ class Window(QMainWindow):
             self.mute.setIcon(self.style().standardIcon(QStyle.SP_MediaVolumeMuted))
 
     # -- Function to avoid spacebar control over all buttons except for play/pause button
-    def eventFilter(self,  widget, event):
-        if event.type() == QEvent.KeyPress and widget is self.plist:
-            if event.key() == Qt.Key_Space:
+    def eventFilter(self, widget, event):
+        if event.type() == QEvent.KeyPress and event.key() == Qt.Key_Space:
+            if widget in (self.plist, self.playback, self.p_play, self.rm, self.skip_back,
+                          self.stop, self.skip_forward, self.mute, self.aspr, self.pb_speed,
+                          self.previous, self.next):
                 return True
-        elif event.type() == QEvent.KeyPress and widget is self.playback:
-            if event.key() == Qt.Key_Space:
-                return True
-        elif event.type() == QEvent.KeyPress and widget is self.p_play:
-            if event.key() == Qt.Key_Space:
-                return True
-        elif event.type() == QEvent.KeyPress and widget is self.rm:
-            if event.key() == Qt.Key_Space:
-                return True
-        elif event.type() == QEvent.KeyPress and widget is self.skip_back:
-            if event.key() == Qt.Key_Space:
-                return True
-        elif event.type() == QEvent.KeyPress and widget is self.stop:
-            if event.key() == Qt.Key_Space:
-                return True
-        elif event.type() == QEvent.KeyPress and widget is self.skip_forward:
-            if event.key() == Qt.Key_Space:
-                return True
-        elif event.type() == QEvent.KeyPress and widget is self.mute:
-            if event.key() == Qt.Key_Space:
-                return True
-        elif event.type() == QEvent.KeyPress and widget is self.aspr:
-            if event.key() == Qt.Key_Space:
-                return True
-        elif event.type() == QEvent.KeyPress and widget is self.pb_speed:
-            if event.key() == Qt.Key_Space:
-                return True
-        elif event.type() == QEvent.KeyPress and widget is self.previous:
-            if event.key() == Qt.Key_Space:
-                return True
-        elif event.type() == QEvent.KeyPress and widget is self.next:
-            if event.key() == Qt.Key_Space:
-                return True
-
         return super(Window, self).eventFilter(widget, event)
 
     # -- Function for shortcut keys -- #
     def keyPressEvent(self, event):
-        # --- Keyboard shortcut keys ---#
-        if event.key() == Qt.Key_S:
+        if event.isAutoRepeat():
+            return
+        sc = getattr(self, "shortcuts", {})
+        mods = int(event.modifiers()) & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
+        seq = QKeySequence(mods | event.key()).toString(QKeySequence.PortableText)
+        key_only = QKeySequence(event.key()).toString(QKeySequence.PortableText)
+        matched = seq if seq in sc.values() else key_only
+
+        def match(name, fallback):
+            target = sc.get(name, fallback)
+            return bool(target) and matched == target
+
+        if match("stop", "S"):
             self.mediaPlayer.stop()
-        if event.key() == Qt.Key_A:
+        elif match("skip_back", "A"):
             self.backward()
-        if event.key() == Qt.Key_D:
+        elif match("skip_forward", "D"):
             self.forward()
-        if event.key() == Qt.Key_Space:
+        elif match("play_pause", "Space"):
             self.play_video()
-        if event.key() == Qt.Key_1:
+        elif match("aspect_keep", "1"):
             self.videoItem.setAspectRatioMode(Qt.KeepAspectRatio)
-        if event.key() == Qt.Key_2:
+        elif match("aspect_stretch", "2"):
             self.videoItem.setAspectRatioMode(Qt.IgnoreAspectRatio)
-        if event.key() == Qt.Key_M:
+        elif match("mute", "M"):
             self.mute_fn()
-        if event.key() == Qt.Key_P:
+        elif match("playlist", "P"):
             self.plistview()
-        if event.key() == Qt.Key_V:
+        elif match("prev_track", "V"):
             self.playlist.previous()
-        if event.key() == Qt.Key_N:
+        elif match("next_track", "N"):
             self.playlist.next()
-        if event.key() == Qt.Key_Plus:
+        elif match("vol_up", "+"):
             self.volume_slider.setValue(self.volume_slider.value() + self.volume_step)
-        if event.key() == Qt.Key_Minus:
+        elif match("vol_down", "-"):
             self.volume_slider.setValue(self.volume_slider.value() - self.volume_step)
+        elif hasattr(self, "_extras"):
+            ex = self._extras
+            if match("speed_up", "]"):
+                ex.speed_by(S.get("speed_step"))
+            elif match("speed_down", "["):
+                ex.speed_by(-S.get("speed_step"))
+            elif match("speed_reset", "Backspace"):
+                self.set_speed(1.0)
+            elif match("screenshot", "Ctrl+S"):
+                ex.screenshot()
+            elif match("split", "Ctrl+Shift+S"):
+                ex.split()
+            elif match("gif", "Ctrl+G"):
+                ex.gif()
+            elif match("load_subs", "Ctrl+T"):
+                ex.load_dialog()
+            elif match("sub_later", "H"):
+                ex.shift_by(500)
+            elif match("sub_earlier", "G"):
+                ex.shift_by(-500)
+            elif match("settings", "Ctrl+,"):
+                ex.open_settings()
 
 
 class PlaylistModel(QAbstractListModel):
@@ -576,6 +574,12 @@ def main():
     mp = Window()
     install_extras(mp)
     mp.show()
+
+    if len(sys.argv) > 1:
+        cli_files = [os.path.abspath(p) for p in sys.argv[1:] if os.path.exists(p)]
+        if cli_files:
+            mp.add_files(cli_files, play_new=True)
+
     sys.exit(app.exec_())
 
 
@@ -587,6 +591,6 @@ def hhmmss(ms):
     return ("%d:%02d:%02d" % (h, m, s)) if h else ("%d:%02d" % (m, s))
 
 if __name__ == '__main__':
-    # ---- for Windows OS the preferred plugin to support media files -- #
-    os.environ['QT_MULTIMEDIA_PREFERRED_PLUGINS'] = 'windowsmediafoundation'
-    main()
+    if sys.platform.startswith("win"):
+        os.environ['QT_MULTIMEDIA_PREFERRED_PLUGINS'] = 'windowsmediafoundation'
+    main()

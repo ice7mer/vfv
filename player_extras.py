@@ -170,12 +170,62 @@ class FfmpegJob(QObject):
         self.proc.errorOccurred.connect(self.on_error)
         self.dlg = None
         if progress_text:
-            self.dlg = QProgressDialog(progress_text, tr("Cancel"), 0, 0, parent)  # busy indicator
+            self.dlg = QProgressDialog(progress_text, tr("Cancel"), 0, 0, parent)
             self.dlg.setWindowModality(Qt.WindowModal)
+            self.dlg.setAutoClose(False)
+            self.dlg.setAutoReset(False)
             self.dlg.setMinimumDuration(0)
             self.dlg.canceled.connect(self.cancel)
             self.dlg.show()
         self.start_next()
+
+    def start_next(self):
+        if not self.cmds:
+            return self.finish(True, "")
+        self.proc.start(self.ffmpeg, ["-hide_banner", "-loglevel", "error", "-nostdin", "-y"] + self.cmds.pop(0))
+
+    def on_finished(self, code, status):
+        if self.over:
+            return
+        if code != 0:
+            out = bytes(self.proc.readAll()).decode(errors="replace")[-600:] or "ffmpeg failed"
+            return self.finish(False, out)
+        self.start_next()
+
+    def on_error(self, err):
+        if self.over:
+            return
+        if err == QProcess.FailedToStart:
+            self.finish(False, "Could not start ffmpeg")
+
+    def cancel(self):
+        if self.over:
+            return
+        try:
+            if self.proc.state() != QProcess.NotRunning:
+                self.proc.kill()
+                self.proc.waitForFinished(1500)
+        except Exception:
+            pass
+        self.finish(False, "Cancelled")
+
+    def finish(self, ok, msg):
+        if self.over:
+            return
+        self.over = True
+        if self.dlg:
+            try:
+                self.dlg.canceled.disconnect(self.cancel)
+            except Exception:
+                pass
+            self.dlg.hide()
+            self.dlg.deleteLater()
+            self.dlg = None
+        cb = self.done
+        self.done = None
+        if cb:
+            cb(ok, msg)
+        self.deleteLater()
 
     def start_next(self):
         if not self.cmds:
@@ -240,9 +290,13 @@ def gl_available():
         if not ctx.create():
             return False
         surface = QOffscreenSurface()
+        surface.setFormat(ctx.format())
         surface.create()
+        if not surface.isValid():
+            return False
         ok = ctx.makeCurrent(surface)
         ctx.doneCurrent()
+        surface.destroy()
         return bool(ok)
     except Exception:
         return False
@@ -303,6 +357,7 @@ class Extras(QObject):
         self.timer.start()
 
         self.apply_settings()
+        self.apply_shortcuts()
         w.volume_slider.valueChanged.connect(lambda v: S.get("remember_volume") and S.put("volume", v))
 
     def check_backend(self):
@@ -311,7 +366,27 @@ class Extras(QObject):
                 tr("Qt could not load a media backend, so no video can play.\n"
                    "In a packaged build this usually means the Qt 'mediaservice' plugins "
                    "were not included (Windows) or GStreamer is missing (Linux)."))
-
+       def apply_shortcuts(self):
+           sc = S.get_shortcuts()
+            w = self.w
+            w.shortcuts = sc
+        # تحديث اختصارات القوائم إن وُجدت
+           if hasattr(self, "menu_actions"):
+               mapping = {
+                "speed_up": "speed_up",
+                "speed_down": "speed_down",
+                "speed_reset": "speed_reset",
+                "screenshot": "screenshot",
+                "split": "split",
+                "gif": "gif",
+                "load_subs": "load_subs",
+                "sub_later": "sub_later",
+                "sub_earlier": "sub_earlier",
+                "settings": "settings",
+            }
+            for action_key, act in self.menu_actions.items():
+                if action_key in mapping:
+                    act.setShortcut(QKeySequence(sc.get(action_key, "")))
     # ---- helpers ----
     def T(self, setter, text):
         setter(tr(text))
@@ -376,17 +451,26 @@ class Extras(QObject):
                 QMessageBox.warning(self.w, tr("ffmpeg error"), msg)
         self.job = FfmpegJob(exe, cmds, done, self.w, progress)
 
-    def time_row(self, value):
+def time_row(self, value, timeline_slider=None):
         sp = QDoubleSpinBox()
         sp.setDecimals(1)
-        sp.setRange(0, self.dur_s() or 86400)
+        max_s = self.dur_s() or 86400.0
+        sp.setRange(0, max_s)
         sp.setSuffix(tr(" sec"))
-        sp.setValue(value)
-        btn = QPushButton(tr("Current position"))
-        btn.clicked.connect(lambda: sp.setValue(self.pos_s()))
+        sp.setValue(min(max_s, max(0.0, float(value))))
+
+        btn_pos = QPushButton(tr("Current position"))
+        btn_pos.clicked.connect(lambda: sp.setValue(self.pos_s()))
+
         row = QHBoxLayout()
         row.addWidget(sp)
-        row.addWidget(btn)
+        row.addWidget(btn_pos)
+
+        if timeline_slider is not None:
+            btn_tl = QPushButton(tr("Set from timeline"))
+            btn_tl.clicked.connect(lambda: sp.setValue(timeline_slider.value() / 1000.0))
+            row.addWidget(btn_tl)
+
         return sp, row
 
     def dialog(self, title, layout):
@@ -536,7 +620,7 @@ class Extras(QObject):
         for setter, text in self._tr:
             setter(tr(text))
 
-    def apply_render(self):
+def apply_render(self):
         w, v = self.w, self.w.graphicsView
         want_gl = S.get("render_opengl")
         if want_gl != self.gl_on:
@@ -544,12 +628,19 @@ class Extras(QObject):
                 S.put("render_opengl", False)
                 self.say(tr("OpenGL is not available on this computer"))
             else:
-                v.setViewport(QOpenGLWidget() if want_gl else QWidget())
+                if want_gl and not isinstance(v.viewport(), QOpenGLWidget):
+                    gl_vp = QOpenGLWidget()
+                    fmt = QSurfaceFormat()
+                    fmt.setSwapBehavior(QSurfaceFormat.DoubleBuffer)
+                    gl_vp.setFormat(fmt)
+                    v.setViewport(gl_vp)
+                elif not want_gl and isinstance(v.viewport(), QOpenGLWidget):
+                    v.setViewport(QWidget())
                 v.viewport().setAcceptDrops(False)
                 self.gl_on = want_gl
         fast = S.get("render_fast")
         v.setViewportUpdateMode(QGraphicsView.FullViewportUpdate if fast else QGraphicsView.MinimalViewportUpdate)
-        flags = QGraphicsView.DontSavePainterState | QGraphicsView.DontAdjustForAntialiasing
+        flags = QGraphicsView.DontSavePainterState
         v.setOptimizationFlags(flags if fast else QGraphicsView.OptimizationFlags())
         v.setCacheMode(QGraphicsView.CacheNone)
         v.viewport().setAttribute(Qt.WA_OpaquePaintEvent, fast)
@@ -771,9 +862,17 @@ class Extras(QObject):
         if not src:
             return
         pos, dur = self.pos_s(), self.dur_s()
-        end_default = pos + S.get("gif_length")
-        start, row1 = self.time_row(pos)
-        end, row2 = self.time_row(min(end_default, dur) if dur else end_default)
+        max_s = dur if dur > 0 else max(pos + 60.0, 60.0)
+        end_default = min(pos + S.get("gif_length"), max_s)
+
+        tl = QSlider(Qt.Horizontal)
+        tl.setRange(0, int(max_s * 1000))
+        tl.setValue(int(pos * 1000))
+        tl_lbl = QLabel(f"{tr('Timeline position')}: {pos:.1f} {tr(' sec').strip()}")
+        tl.valueChanged.connect(lambda v: tl_lbl.setText(f"{tr('Timeline position')}: {v / 1000.0:.1f} {tr(' sec').strip()}"))
+
+        start, row1 = self.time_row(pos, tl)
+        end, row2 = self.time_row(end_default, tl)
         fps, width = QSpinBox(), QSpinBox()
         fps.setRange(1, 30)
         fps.setValue(S.get("gif_fps"))
@@ -781,6 +880,7 @@ class Extras(QObject):
         width.setValue(S.get("gif_width"))
         width.setSuffix(" px")
         form = QFormLayout()
+        form.addRow(tl_lbl, tl)
         form.addRow(tr("Start"), row1)
         form.addRow(tr("End"), row2)
         form.addRow(tr("Frames per second"), fps)
@@ -802,15 +902,19 @@ class Extras(QObject):
         vf = (f"fps={fps.value()},scale={width.value()}:-1:flags=lanczos,"
               "split[a][b];[a]palettegen[p];[b][p]paletteuse")
         loop = "0" if S.get("gif_loop") else "-1"
-        self.run([["-ss", f"{start.value():.3f}", "-t", f"{length:.3f}", "-i", src, "-vf", vf, "-loop", loop, path]],
-                 tr("Saved: {name}", name=os.path.basename(path)), tr("Creating GIF..."))
-
+        full_out = os.path.abspath(path)
+        self.run(
+            [["-ss", f"{start.value():.3f}", "-t", f"{length:.3f}", "-i", src, "-vf", vf, "-loop", loop, full_out]],
+            tr("Saved to: {path}", path=full_out),
+            tr("Creating GIF..."),
+        )
     # ---- split ----
-    def split(self):
+   def split(self):
         src = self.current_video()
         if not src:
             return
         pos, dur = self.pos_s(), self.dur_s()
+        max_s = dur if dur > 0 else max(pos + 60.0, 60.0)
         mode = S.get("split_mode")
         r_two = QRadioButton(tr("Two parts, cut at the current position ({t})", t=stamp(pos)))
         r_every = QRadioButton(tr("Equal parts of"))
@@ -822,8 +926,15 @@ class Extras(QObject):
         unit = QComboBox()
         unit.addItems([tr("seconds"), tr("minutes")])
         unit.setCurrentIndex(1 if S.get("split_unit") == "minutes" else 0)
-        start, row1 = self.time_row(pos)
-        end, row2 = self.time_row(min(pos + 30, dur) if dur else pos + 30)
+
+        tl = QSlider(Qt.Horizontal)
+        tl.setRange(0, int(max_s * 1000))
+        tl.setValue(int(pos * 1000))
+        tl_lbl = QLabel(f"{tr('Timeline position')}: {pos:.1f} {tr(' sec').strip()}")
+        tl.valueChanged.connect(lambda v: tl_lbl.setText(f"{tr('Timeline position')}: {v / 1000.0:.1f} {tr(' sec').strip()}"))
+
+        start, row1 = self.time_row(pos, tl)
+        end, row2 = self.time_row(min(pos + 30, max_s), tl)
         exact = QCheckBox(tr("Accurate cuts (re-encodes to MP4, slower)") + "\n"
                           + tr("Off = fast copy, cuts snap to the nearest keyframe"))
         exact.setChecked(S.get("split_exact"))
@@ -837,6 +948,7 @@ class Extras(QObject):
         lay.addLayout(h)
         lay.addWidget(r_clip)
         form = QFormLayout()
+        form.addRow(tl_lbl, tl)
         form.addRow(tr("Start"), row1)
         form.addRow(tr("End"), row2)
         lay.addLayout(form)
@@ -858,6 +970,7 @@ class Extras(QObject):
             folder = QFileDialog.getExistingDirectory(self.w, tr("Save the parts in"), os.path.dirname(src))
         if not folder:
             return
+        folder = os.path.abspath(folder)
         name, ext = stem(src), os.path.splitext(src)[1]
         if exact.isChecked():
             ext = ".mp4"
@@ -883,7 +996,6 @@ class Extras(QObject):
             cmds = [["-ss", f"{start.value():.3f}", "-i", src, "-t", f"{end.value() - start.value():.3f}",
                      *maps, *enc, out("clip")]]
         self.run(cmds, tr("Done. Saved in {folder}", folder=folder), tr("Splitting video..."))
-
     # ---- subtitles ----
     def load_dialog(self):
         path, _ = QFileDialog.getOpenFileName(self.w, tr("Open Subtitle"), os.path.dirname(self.media_path()),

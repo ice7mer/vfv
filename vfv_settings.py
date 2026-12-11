@@ -1,4 +1,5 @@
 """vfv settings: one table of defaults, typed get/put, and the Settings dialog."""
+import json
 from PyQt5.QtCore import *
 from PyQt5.QtGui import *
 from PyQt5.QtWidgets import *
@@ -8,6 +9,56 @@ from vfv_icon import draw_icon
 
 ORG, APP = "MediaPlayerExtras", "MediaPlayer"
 VERSION = "1.1"
+
+DEFAULT_SHORTCUTS = {
+    "play_pause": "Space",
+    "stop": "S",
+    "skip_back": "A",
+    "skip_forward": "D",
+    "vol_up": "+",
+    "vol_down": "-",
+    "mute": "M",
+    "playlist": "P",
+    "prev_track": "V",
+    "next_track": "N",
+    "aspect_keep": "1",
+    "aspect_stretch": "2",
+    "speed_up": "]",
+    "speed_down": "[",
+    "speed_reset": "Backspace",
+    "screenshot": "Ctrl+S",
+    "split": "Ctrl+Shift+S",
+    "gif": "Ctrl+G",
+    "load_subs": "Ctrl+T",
+    "sub_later": "H",
+    "sub_earlier": "G",
+    "settings": "Ctrl+,",
+}
+
+SHORTCUT_LABELS = {
+    "play_pause": "Play / Pause",
+    "stop": "Stop playback",
+    "skip_back": "Skip backward",
+    "skip_forward": "Skip forward",
+    "vol_up": "Volume up",
+    "vol_down": "Volume down",
+    "mute": "Toggle mute",
+    "playlist": "Toggle playlist",
+    "prev_track": "Previous track",
+    "next_track": "Next track",
+    "aspect_keep": "Keep aspect ratio",
+    "aspect_stretch": "Stretch aspect ratio",
+    "speed_up": "Speed up",
+    "speed_down": "Slow down",
+    "speed_reset": "Reset speed",
+    "screenshot": "Screenshot",
+    "split": "Split video",
+    "gif": "Create GIF",
+    "load_subs": "Load subtitles",
+    "sub_later": "Subtitles later",
+    "sub_earlier": "Subtitles earlier",
+    "settings": "Open settings",
+}
 
 DEFAULTS = {
     # video & audio
@@ -27,6 +78,8 @@ DEFAULTS = {
     "speed_default": 1.0, "speed_remember": True, "speed_step": 0.25,
     # performance
     "render_fast": True, "render_opengl": False, "notify_ms": 200,
+    # shortcuts
+    "shortcuts": json.dumps(DEFAULT_SHORTCUTS),
 }
 
 _q = QSettings(ORG, APP)
@@ -39,6 +92,27 @@ def get(key):
 
 def put(key, value):
     _q.setValue(key, value)
+
+
+def get_shortcuts():
+    raw = get("shortcuts")
+    try:
+        data = json.loads(raw) if isinstance(raw, str) else dict(raw)
+        if isinstance(data, dict):
+            merged = dict(DEFAULT_SHORTCUTS)
+            for k, v in data.items():
+                if k in merged and isinstance(v, str):
+                    merged[k] = v
+            return merged
+    except Exception:
+        pass
+    return dict(DEFAULT_SHORTCUTS)
+
+
+def put_shortcuts(mapping):
+    merged = dict(DEFAULT_SHORTCUTS)
+    merged.update({k: v for k, v in mapping.items() if k in merged})
+    put("shortcuts", json.dumps(merged))
 
 
 class ColorButton(QWidget):
@@ -74,6 +148,57 @@ class ColorButton(QWidget):
             self.set(c.name())
 
 
+class ShortcutCapture(QWidget):
+    def __init__(self, key_name, current_seq, all_getters):
+        super().__init__()
+        self.key_name = key_name
+        self.all_getters = all_getters
+        self.seq = QKeySequence(current_seq).toString(QKeySequence.PortableText)
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        self.edit = QLineEdit(self.seq)
+        self.edit.setReadOnly(True)
+        self.edit.setPlaceholderText(tr("Press a key combination..."))
+        self.edit.installEventFilter(self)
+        btn_clear = QPushButton(tr("Clear"))
+        btn_reset = QPushButton(tr("Reset shortcut"))
+        btn_clear.clicked.connect(lambda: self.set_seq(""))
+        btn_reset.clicked.connect(lambda: self.set_seq(DEFAULT_SHORTCUTS[self.key_name]))
+        lay.addWidget(self.edit, 1)
+        lay.addWidget(btn_clear)
+        lay.addWidget(btn_reset)
+
+    def set_seq(self, seq_str):
+        norm = QKeySequence(seq_str).toString(QKeySequence.PortableText) if seq_str else ""
+        if norm:
+            for other_key, getter in self.all_getters.items():
+                if other_key != self.key_name and getter() == norm:
+                    ans = QMessageBox.question(
+                        self,
+                        tr("Shortcut in use"),
+                        tr("This shortcut is already used by \"{action}\". Replace it?",
+                           action=tr(SHORTCUT_LABELS[other_key])),
+                    )
+                    if ans != QMessageBox.Yes:
+                        return
+        self.seq = norm
+        self.edit.setText(self.seq)
+
+    def get_seq(self):
+        return self.seq
+
+    def eventFilter(self, obj, ev):
+        if obj is self.edit and ev.type() == QEvent.KeyPress:
+            key = ev.key()
+            if key in (Qt.Key_unknown, Qt.Key_Shift, Qt.Key_Control, Qt.Key_Alt, Qt.Key_Meta):
+                return True
+            mods = int(ev.modifiers()) & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)
+            seq = QKeySequence(mods | key).toString(QKeySequence.PortableText)
+            self.set_seq(seq)
+            return True
+        return super().eventFilter(obj, ev)
+
+
 class SettingsDialog(QDialog):
     def __init__(self, ex, page=0):
         super().__init__(ex.w)
@@ -87,7 +212,8 @@ class SettingsDialog(QDialog):
         for title, build in (("Video & Audio", self.page_video), ("Cut, GIF & Screenshot", self.page_cut),
                              ("Theme", self.page_theme), ("Language", self.page_language),
                              ("Subtitles", self.page_subs), ("Playback speed", self.page_speed),
-                             ("Performance", self.page_perf), ("About", self.page_about)):
+                             ("Performance", self.page_perf), ("Shortcuts", self.page_shortcuts),
+                             ("About", self.page_about)):
             self.nav.addItem(tr(title))
             area = QScrollArea()
             area.setWidgetResizable(True)
@@ -120,9 +246,23 @@ class SettingsDialog(QDialog):
 
     def save(self):
         values = self.collect()
-        changed = {k for k, v in values.items() if v != get(k)}
+        sc_new = get_shortcuts()
+        sc_changed = False
+        normal_values = {}
+        for k, v in values.items():
+            if k.startswith("shortcut_"):
+                sk = k[len("shortcut_"):]
+                if sc_new.get(sk) != v:
+                    sc_new[sk] = v
+                    sc_changed = True
+            else:
+                normal_values[k] = v
+        changed = {k for k, v in normal_values.items() if v != get(k)}
         for k in changed:
-            put(k, values[k])
+            put(k, normal_values[k])
+        if sc_changed:
+            put_shortcuts(sc_new)
+            changed.add("shortcuts")
         self.ex.apply_settings(changed)
         return changed
 
@@ -139,12 +279,16 @@ class SettingsDialog(QDialog):
 
     def restore(self):
         for k, (_, setter) in self.fields.items():
-            setter(DEFAULTS[k])
+            if k.startswith("shortcut_"):
+                sk = k[len("shortcut_"):]
+                setter(DEFAULT_SHORTCUTS[sk])
+            else:
+                setter(DEFAULTS[k])
 
     # ---- field helpers: each one registers (getter, setter) under its settings key ----
     def reg(self, key, widget, getter, setter):
         self.fields[key] = (getter, setter)
-        setter(get(key))
+        setter(get(key) if key in DEFAULTS else getter())
         return widget
 
     def spin(self, key, lo, hi, suffix=""):
@@ -305,6 +449,17 @@ class SettingsDialog(QDialog):
             ("Time and position update interval", self.spin("notify_ms", 50, 1000, " ms")),
             note)))
 
+    def page_shortcuts(self):
+        current = get_shortcuts()
+        getters = {}
+        rows = []
+        for action_key, label_en in SHORTCUT_LABELS.items():
+            cap = ShortcutCapture(action_key, current.get(action_key, ""), getters)
+            getters[action_key] = cap.get_seq
+            self.reg(f"shortcut_{action_key}", cap, cap.get_seq, cap.set_seq)
+            rows.append((label_en, cap))
+        return self.page(("Keyboard shortcuts", self.form(*rows)))
+
     def page_about(self):
         w = QWidget()
         lay = QVBoxLayout(w)
@@ -316,13 +471,27 @@ class SettingsDialog(QDialog):
         info = QLabel(tr("Video and audio player") + "<br>" + tr("Version") + f" {VERSION}"
                       + "<br><br><b>" + tr("Developer") + ": ice7mer</b>")
         info.setAlignment(Qt.AlignCenter)
-        keys = [("Space", "Play / pause"), ("A / D", "Skip back / forward"), ("S", "Stop"), ("M", "Mute"),
-                ("+ / -", "Volume"), ("V / N", "Previous / next"), ("P", "Playlist"), ("1 / 2", "Aspect ratio"),
-                ("[ / ]", "Slower / faster"), ("Backspace", "Normal speed"), ("Ctrl+S", "Screenshot"),
-                ("Ctrl+G", "Create GIF"), ("Ctrl+Shift+S", "Split video"), ("Ctrl+T", "Load subtitles"),
-                ("H / G", "Subtitles later / earlier"), ("Ctrl+,", "Settings")]
+        sc = get_shortcuts()
+        keys = [
+            (sc.get("play_pause", "Space"), "Play / pause"),
+            (f"{sc.get('skip_back', 'A')} / {sc.get('skip_forward', 'D')}", "Skip back / forward"),
+            (sc.get("stop", "S"), "Stop"),
+            (sc.get("mute", "M"), "Mute"),
+            (f"{sc.get('vol_up', '+')} / {sc.get('vol_down', '-')}", "Volume"),
+            (f"{sc.get('prev_track', 'V')} / {sc.get('next_track', 'N')}", "Previous / next"),
+            (sc.get("playlist", "P"), "Playlist"),
+            (f"{sc.get('aspect_keep', '1')} / {sc.get('aspect_stretch', '2')}", "Aspect ratio"),
+            (f"{sc.get('speed_down', '[')} / {sc.get('speed_up', ']')}", "Slower / faster"),
+            (sc.get("speed_reset", "Backspace"), "Normal speed"),
+            (sc.get("screenshot", "Ctrl+S"), "Screenshot"),
+            (sc.get("gif", "Ctrl+G"), "Create GIF"),
+            (sc.get("split", "Ctrl+Shift+S"), "Split video"),
+            (sc.get("load_subs", "Ctrl+T"), "Load subtitles"),
+            (f"{sc.get('sub_later', 'H')} / {sc.get('sub_earlier', 'G')}", "Subtitles later / earlier"),
+            (sc.get("settings", "Ctrl+,"), "Settings"),
+        ]
         table = QLabel("<table cellspacing='6'>" + "".join(
-            f"<tr><td><b>{k}</b></td><td>&nbsp;&nbsp;{tr(d)}</td></tr>" for k, d in keys) + "</table>")
+            f"<tr><td><b>{k}</b></td><td>&nbsp;&nbsp;{tr(d)}</td></tr>" for k, d in keys if k) + "</table>")
         lay.addWidget(icon)
         lay.addWidget(name)
         lay.addWidget(info)
